@@ -7,6 +7,7 @@ app = FastAPI(
     description="Backend for the expense tracker: auth via Firebase, "
     "data via PostgreSQL.",
     version="0.1.0",
+    swagger_ui_parameters={"persistAuthorization": True}, 
 )
 
 app.include_router(users.router)

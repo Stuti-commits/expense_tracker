@@ -9,6 +9,7 @@ from app.core.deps import get_current_user, CurrentUser
 from app.db.database import get_db
 from app.models.goal import Goal, GoalType, GoalStatus
 from app.models.partnership import Partnership, PartnershipStatus
+from app.models.goal_contribution import GoalContribution
 from app.schemas.goal import (
     GoalCreateIn,
     GoalOut,
@@ -17,66 +18,14 @@ from app.schemas.goal import (
     PartnershipGoalCreateOut,
     PartnershipTokenIn,
 )
+from app.services.goal_helpers import (
+    sync_goal_expiry,
+    maybe_complete_on_target_reached,
+    get_partnership_for_goal,
+    get_goal_with_auth,
+)
 
 router = APIRouter(prefix="/goals", tags=["goals"])
-
-
-# --- Lazy expiration -------------------------------------------------------
-# No background scheduler in this project -- instead, every time a goal is
-# read, we check whether its end_date has passed and flip it to `completed`
-# right then if so. This means a goal won't expire at the exact stroke of
-# midnight, only the next time someone looks at it -- an acceptable
-# tradeoff here, but worth knowing it's a deliberate simplification, not
-# an oversight, if this ever comes up.
-def _sync_goal_expiry(db: Session, goal: Goal, partnership: Partnership | None) -> None:
-    if goal.status == GoalStatus.active and goal.end_date < date.today():
-        goal.status = (
-            GoalStatus.completed if goal.current_amount >= goal.target_amount else GoalStatus.missed
-        )
-        if partnership is not None and partnership.status == PartnershipStatus.active:
-            partnership.status = PartnershipStatus.completed
-        db.commit()
-
-
-def _maybe_complete_on_target_reached(db: Session, goal: Goal, partnership: Partnership | None) -> None:
-    if goal.status == GoalStatus.active and goal.current_amount >= goal.target_amount:
-        goal.status = GoalStatus.completed
-        if partnership is not None and partnership.status == PartnershipStatus.active:
-            partnership.status = PartnershipStatus.completed
-        db.commit()
-
-
-def _get_partnership_for_goal(db: Session, goal_id: UUID) -> Partnership | None:
-    return db.query(Partnership).filter(Partnership.goal_id == goal_id).first()
-
-
-def _get_goal_with_auth(db: Session, goal_id: UUID, user_uid: str) -> tuple[Goal, Partnership | None]:
-    """
-    Fetches a goal and enforces access: the goal's own creator always has
-    access; for a partnership goal, the accepted partner (user_b) also has
-    access once the partnership is active. A pending invite's user_b (not
-    yet accepted) has NO access until they accept.
-    """
-    goal = db.query(Goal).filter(Goal.id == goal_id).first()
-    if goal is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Goal not found.")
-
-    partnership = _get_partnership_for_goal(db, goal.id) if goal.type == GoalType.partnership else None
-
-    authorized = goal.user_id == user_uid
-    if partnership is not None:
-        authorized = authorized or (
-            partnership.user_b_id == user_uid and partnership.status == PartnershipStatus.active
-        )
-
-    if not authorized:
-        # 404, not 403 -- don't reveal that a goal with this id exists to
-        # someone who isn't part of it.
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Goal not found.")
-
-    _sync_goal_expiry(db, goal, partnership)
-    return goal, partnership
-
 
 # --- Personal goals ---------------------------------------------------------
 
@@ -127,8 +76,8 @@ def list_my_goals(
     all_goals = own_goals + partner_goals
 
     for g in all_goals:
-        partnership = _get_partnership_for_goal(db, g.id) if g.type == GoalType.partnership else None
-        _sync_goal_expiry(db, g, partnership)
+        partnership = get_partnership_for_goal(db, g.id) if g.type == GoalType.partnership else None
+        sync_goal_expiry(db, g, partnership)
 
     return all_goals
 
@@ -139,7 +88,7 @@ def get_goal(
     user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    goal, _ = _get_goal_with_auth(db, goal_id, user.uid)
+    goal, _ = get_goal_with_auth(db, goal_id, user.uid)
     return goal
 
 
@@ -156,11 +105,15 @@ def contribute_to_goal(
     passbook PDF which debit was "money set aside for this goal" vs. an
     ordinary expense, so the user (or their accepted partner) logs it
     directly here.
+
+    Every contribution is recorded as its own GoalContribution row (the
+    per-contributor ledger), not just added to the pooled current_amount --
+    this is what makes partnership contribution comparison possible later.
     """
     if payload.amount <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Contribution amount must be positive.")
 
-    goal, partnership = _get_goal_with_auth(db, goal_id, user.uid)
+    goal, partnership = get_goal_with_auth(db, goal_id, user.uid)
 
     if goal.status != GoalStatus.active:
         raise HTTPException(
@@ -168,11 +121,13 @@ def contribute_to_goal(
             detail=f"This goal is {goal.status.value}, not active -- contributions are no longer accepted.",
         )
 
+    db.add(GoalContribution(goal_id=goal.id, user_id=user.uid, amount=payload.amount))
+
     goal.current_amount = goal.current_amount + payload.amount
     db.commit()
     db.refresh(goal)
 
-    _maybe_complete_on_target_reached(db, goal, partnership)
+    maybe_complete_on_target_reached(db, goal, partnership)
     db.refresh(goal)
     return goal
 

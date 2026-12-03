@@ -62,6 +62,8 @@ class Transaction(Base):
     __table_args__ = (
         UniqueConstraint("tx_hash", name="uq_transaction_hash"),
         Index("ix_transactions_user_date", "user_id", "date"),
+        Index("ix_transactions_user_direction_date", "user_id", "direction", "date"),
+        Index("ix_transactions_statement_id", "statement_id"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

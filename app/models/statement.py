@@ -1,7 +1,7 @@
 import uuid
 import enum
 
-from sqlalchemy import Column, String, DateTime, Enum, UniqueConstraint, func
+from sqlalchemy import Column, String, DateTime, Enum, Index,Integer,String,UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.db.database import Base
@@ -28,6 +28,7 @@ class Statement(Base):
     __tablename__ = "statements"
     __table_args__ = (
         UniqueConstraint("user_id", "file_hash", name="uq_statement_user_filehash"),
+        Index("ix_statements_user_status", "user_id", "status"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -44,3 +45,8 @@ class Statement(Base):
     failure_reason = Column(String, nullable=True)  # set when status == failed, for debugging/support
 
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
+    # --- retry / status flow (added in migration 0004) ---
+    error_code = Column(String, nullable=True)
+    attempt_count = Column(Integer, nullable=False, default=1, server_default="1")
+    transaction_count = Column(Integer, nullable=True)
+    last_attempt_at = Column(DateTime(timezone=True), server_default=func.now())
