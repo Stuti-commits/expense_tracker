@@ -1,12 +1,11 @@
 from fastapi import FastAPI
 
-from app.routers import users, statements, transactions, goals
+from app.routers import users, statements, transactions, goals, dashboard
 
 app = FastAPI(
     title="Expense Tracker API",
     description="Backend for the expense tracker: auth via Firebase, "
-    "data via PostgreSQL. Dashboard endpoints get added here in a "
-    "later phase.",
+    "data via PostgreSQL.",
     version="0.1.0",
 )
 
@@ -14,6 +13,7 @@ app.include_router(users.router)
 app.include_router(statements.router)
 app.include_router(transactions.router)
 app.include_router(goals.router)
+app.include_router(dashboard.router)
 
 
 @app.get("/health")
